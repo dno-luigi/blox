@@ -270,6 +270,10 @@ export default {
           minOcrConfidence: MIN_OCR_CONFIDENCE,
           statuses: ['done', 'needs-ocr', 'review'],
           note: 'review means OCR read the page but its mean confidence was below the floor',
+          // The way out of needs-ocr for a caller with no browser: the answer names the
+          // pages, /api/file hands back the original to rasterise, and the text comes back
+          // here. Nothing about that path needs our page or a human.
+          handoff: 'needs-ocr → GET /api/file?key= → POST /api/ocr-result?key= { pages: [{ page, text, confidence }] }',
         },
         routes: ROUTE_DOCS,
       });
