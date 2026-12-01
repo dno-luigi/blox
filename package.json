@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build-public.mjs"
+    "build": "node scripts/build-public.mjs",
+    "check:api": "node blox-survey/scripts/check-api.mjs"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",

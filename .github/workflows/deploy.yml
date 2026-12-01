@@ -45,6 +45,13 @@ jobs:
       - name: build the published site
         run: npm run build
 
+      # The engine corpus proves the parser; this proves the door in front of it. It boots
+      # the Worker under workerd with local R2, queue and Durable Object bindings and makes
+      # the calls a caller makes — including that a 404 advertises every route the health
+      # document describes, which is the drift this job previously could not see.
+      - name: API contract under workerd
+        run: npm run check:api
+
       - name: keep the report as a build artifact
         if: always()
         run: node blox-survey/cli.js --json index.html code-blox.html code-blox-js.html > survey-report.json || true
