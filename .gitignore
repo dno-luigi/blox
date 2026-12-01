@@ -1,6 +1,0 @@
-# Assembled by scripts/build-public.mjs, rebuilt on every deploy.
-public/
-# Written by the CLI's directory mode, rebuilt on every run.
-survey-bundle/
-.wrangler/
-node_modules/
