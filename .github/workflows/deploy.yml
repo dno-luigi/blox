@@ -1,10 +1,11 @@
 name: deploy
 
-# Push to main runs the survey gate and then redeploys the Worker.
-# Pull requests run the gate only — nothing is deployed from a branch.
+# Every pushed branch runs the survey gate, so a break is visible on the branch itself
+# instead of waiting for a pull request. Only a push to main then redeploys the Worker:
+# the deploy job below is the single gate on that, whatever this trigger lets through.
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
