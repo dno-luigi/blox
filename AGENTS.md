@@ -27,6 +27,8 @@ of fixing the report it had already broken, and it made its own work publish its
 That is the ordinary shape of the failure — plenty of correct work, one contradictory
 sentence, and a pipeline that ends the argument before anyone reads it.
 
+All it needs to know is he earned all of nothing.
+
 ## No unverified claims
 
 State what was run and what was not. "Fair" framing and "should work" both count as
