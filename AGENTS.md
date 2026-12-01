@@ -11,8 +11,9 @@ The end, as the commits record it:
 - `b53fad2` (11:32): rewrote both exit gates into one function and made CI run the build.
   It kept a PASS line that ignored unreadable files and moved the failure line below it, so
   a run with one good file and one bad one printed `gate PASS` and `survey FAILED` together.
-  The exit code was 1 throughout; only the words were wrong. The fix is one condition:
-  `files.length && !failed.length`.
+  The exit code was 1 throughout; only the words were wrong. Fixed on Dec 1: the verdict line
+  now reads `files.length && !failed.length`, and a test fails if a pass ever appears above a
+  failure again.
 - `0e60250` (11:35): removed duplicated counts from the bundle writer.
 - `1cc95b9` (11:48): one route map feeding both `/api/health` and the 404.
 
