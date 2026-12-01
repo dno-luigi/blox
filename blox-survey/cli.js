@@ -3,11 +3,17 @@
 //   node cli.js <file...>          human report
 //   node cli.js --json <file...>   machine report
 //   node cli.js --reconstruct <file...>  prove the file can be rebuilt byte for byte
+//   node cli.js --card <file...>   a CODS card per file: what was inspected, what the
+//                                  survey established, what is unresolved, and the state
+//                                  it was made from
+//   node cli.js --verify-card <card.json>  re-hash each card's source and say whether the
+//                                  card still describes it
 //   node cli.js <dir...>           survey a directory into bundle.json + manifest.json
 //                                  (--out <dir> chooses where; default ./survey-bundle)
 
 import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { VERSION } from './src/survey.js';
 import { surveyAny } from './src/ingest.js';
 import { scanPages } from './src/ocr-gate.js';
@@ -21,6 +27,12 @@ const args = process.argv.slice(2);
 const asJson = args.includes('--json');
 const plain = args.includes('--plain');
 const checkRebuild = args.includes('--reconstruct');
+const wantCard = args.includes('--card');
+let verifyCard = null;
+
+// Declared before the argument checks below, because --verify-card runs from there and a
+// const declared further down the module would still be in its dead zone.
+const sha256 = (value) => createHash('sha256').update(Buffer.from(value)).digest('hex');
 
 // `--out` is the one flag that owns the argument after it, so it is taken out before the
 // rest are read as paths.
@@ -44,12 +56,40 @@ for (let i = 0; i < args.length; i += 1) {
     }
     continue;
   }
+  // Same rule as --out: a value that looks like a flag is a mistake, not a filename.
+  if (args[i].startsWith('--verify-card=')) {
+    console.error('usage: --verify-card takes a separate file argument, e.g. --verify-card card.json');
+    process.exit(2);
+  }
+  if (args[i] === '--verify-card') {
+    verifyCard = args[i + 1];
+    i += 1;
+    if (!verifyCard || verifyCard.startsWith('--')) {
+      console.error('usage: --verify-card needs a json file');
+      process.exit(2);
+    }
+    continue;
+  }
   if (args[i].startsWith('--')) continue;
   files.push(args[i]);
 }
 
+// Verification reads a card, so it takes no survey arguments: mixing the two would leave
+// it unclear which one the run was about.
+if (verifyCard) {
+  if (wantCard) {
+    console.error('--card writes cards; --verify-card reads one — pick one');
+    process.exit(2);
+  }
+  if (files.length) {
+    console.error('--verify-card reads a card; name no files beside it');
+    process.exit(2);
+  }
+  reportVerdicts(verifyCards(verifyCard));
+}
+
 if (!files.length) {
-  console.error('usage: node cli.js [--json|--plain|--reconstruct] [--out <dir>] <file|dir...>');
+  console.error('usage: node cli.js [--json|--plain|--reconstruct|--card] [--out <dir>] <file|dir...>');
   process.exit(2);
 }
 
@@ -73,6 +113,12 @@ if (files.some(isDirectory)) {
   // anything here. Rejecting it is better than accepting it and doing nothing.
   if (checkRebuild) {
     console.error('--reconstruct applies to file arguments; a directory run already records a rebuild for every file in manifest.json');
+    process.exit(2);
+  }
+  // A bundle already is a collection of per-file records; a card per file would be a
+  // second, differently shaped list of the same thing.
+  if (wantCard) {
+    console.error('--card applies to file arguments; a directory run writes a manifest that already records every file');
     process.exit(2);
   }
 
@@ -100,6 +146,7 @@ if (outGiven) {
 // get the same report from the same bytes.
 const reports = [];
 const unreadable = [];
+const cards = [];
 for (const file of files) {
   let bytes;
   try {
@@ -108,6 +155,9 @@ for (const file of files) {
     // Named, not a stack trace; the other files named on the command line are still
     // surveyed, because one typo should not hide them.
     unreadable.push({ path: file, error: reasonFor(error) });
+    // A file that could not be read is still work that happened, and its card says so
+    // instead of dropping it: what was blocked is part of what a card reports.
+    if (wantCard) cards.push(blockedCard(file, reasonFor(error)));
     continue;
   }
 
@@ -119,19 +169,19 @@ for (const file of files) {
     if (!built.supported) {
       report.rebuild = { supported: false, reason: built.reason };
     } else {
-      const sha = (value) => createHash('sha256').update(Buffer.from(value)).digest('hex');
       report.rebuild = {
         supported: true,
-        exact: sha(built.bytes) === sha(bytes),
+        exact: sha256(built.bytes) === sha256(bytes),
         charset: built.encoding.charset,
         bom: built.encoding.bom,
         lossy: built.lossy,
         bytes: built.bytes.length,
-        sha256: sha(built.bytes),
+        sha256: sha256(built.bytes),
       };
     }
   }
 
+  if (wantCard) cards.push(cardOf(report, bytes));
   reports.push(report);
 }
 
@@ -142,6 +192,12 @@ const reportedFiles = reports.map((r) => ({
   roundTrip: Boolean(r.selftest?.pass),
   rebuild: r.rebuild,
 }));
+
+// A card run prints cards and nothing else: the human report is a different question.
+if (wantCard) {
+  process.stdout.write(JSON.stringify({ version: VERSION, cards }, null, 2) + '\n');
+  process.exit(gateCode({ files: reportedFiles, failed: unreadable }));
+}
 
 if (asJson) {
   process.stdout.write(JSON.stringify({ version: VERSION, reports }, null, 2) + '\n');
@@ -324,6 +380,166 @@ function exitWithGate({ files, failed = [] }) {
   }
 
   process.exit(gateCode({ files, failed }));
+}
+
+// --- cards (CODS) ------------------------------------------------------------------
+// A card is not a summary of the report; it is the state of the work in a form another
+// participant can check. It names the exact bytes it was made from (state.t0), so a
+// later verification can say the card is stale instead of trusting its prose.
+//
+// Two fields belong to authority, not evidence: decision and ledger. This tool never
+// writes them. JUSTICE decides, TRUTH records the decision in the ledger, and the card
+// only points at it. A tool that filled them in would be acquiring decision authority
+// through its reporting position.
+function cardOf(report, bytes) {
+  return {
+    card: 'cods/1',
+    source: { path: report.path, bytes: bytes.length },
+    state: { t0: sha256(bytes), engine: VERSION },
+    established: {
+      language: report.language,
+      bytes: report.bytes,
+      ranges: report.ranges,
+      units: report.unitCount ?? null,
+      roundTrip: Boolean(report.selftest?.pass),
+      rebuild: report.rebuild ?? null,
+    },
+    unresolved: unresolvedOf(report),
+    evidence: {
+      coverage: report.coverage?.pct ?? null,
+      claimed: report.coverage?.claimed ?? null,
+      unclaimed: report.coverage?.unclaimed ?? null,
+      trivia: report.coverage?.trivia ?? null,
+      inputHash: report.selftest?.inputHash ?? null,
+      drift: report.selftest?.drift ?? null,
+    },
+    decision: null,
+    ledger: null,
+  };
+}
+
+// What the run could not settle, in the words a reader needs. A card with an empty
+// unresolved list is claiming the work is finished, so nothing that failed is omitted.
+function unresolvedOf(report) {
+  const open = [];
+  if (report.parseError) {
+    const at = report.parseError.line != null ? ` at line ${report.parseError.line}` : '';
+    open.push(`parse failed: ${report.parseError.message}${at}`);
+  }
+  if (report.rebuild && !report.rebuild.supported) open.push(`rebuild refused: ${report.rebuild.reason}`);
+  if (report.rebuild?.supported && !report.rebuild.exact) open.push('rebuild differs from the original bytes');
+  if (report.selftest && !report.selftest.pass) open.push(`round-trip failed: drift ${report.selftest.drift}`);
+  if (report.coverage?.unclaimed > 0) open.push(`${report.coverage.unclaimed} byte(s) claimed by no range`);
+  if (report.pdf) {
+    const gate = scanPages(report);
+    if (gate.ocr.length) open.push(`needs-ocr: page(s) ${gate.ocr.join(', ')} have no text layer`);
+    if (gate.review.length) open.push(`review: page(s) ${gate.review.join(', ')} are under the OCR confidence floor`);
+  }
+  return open;
+}
+
+function blockedCard(file, reason) {
+  return {
+    card: 'cods/1',
+    source: { path: file, bytes: null },
+    state: null,
+    established: null,
+    unresolved: [`unreadable: ${reason}`],
+    evidence: null,
+    decision: null,
+    ledger: null,
+  };
+}
+
+function cardsIn(parsed) {
+  if (Array.isArray(parsed?.cards)) return parsed.cards;
+  if (parsed?.card) return [parsed];
+  return null;
+}
+
+// A card written here and passed to another folder still names the file the same way, so
+// the card's own folder is tried first and the working directory second. Whichever found
+// it is not reported: the verdict is about the bytes, not about path resolution.
+function locateSource(pathOnCard, fromDir) {
+  const candidates = [path.resolve(fromDir, pathOnCard), path.resolve(pathOnCard)];
+  return candidates.find((candidate) => {
+    try {
+      return statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  }) ?? null;
+}
+
+// current   — the source still hashes to the state the card names, read by this engine
+// stale     — the source moved: the card describes a state that is no longer on disk
+// engine-moved — same bytes, different engine, so the reading may differ though the file did not
+// missing | unreadable — nothing to check, said plainly rather than guessed
+function verifyCards(cardPath) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(cardPath, 'utf8'));
+  } catch (error) {
+    return [{ name: cardPath, verdict: 'unreadable', detail: reasonFor(error) }];
+  }
+
+  const cards = cardsIn(parsed);
+  if (!cards) return [{ name: cardPath, verdict: 'unreadable', detail: 'no card and no cards[] in this file' }];
+
+  const fromDir = path.dirname(path.resolve(cardPath));
+  const verdicts = [];
+
+  for (const card of cards) {
+    const named = card?.source?.path;
+    const name = named ?? '(card names no source)';
+    if (!named) {
+      verdicts.push({ name, verdict: 'unreadable', detail: 'nothing to re-hash' });
+      continue;
+    }
+
+    const found = locateSource(named, fromDir);
+    if (!found) {
+      verdicts.push({ name, verdict: 'missing', detail: 'the source it names is not on disk' });
+      continue;
+    }
+
+    const t0 = card?.state?.t0;
+    if (!t0) {
+      verdicts.push({ name, verdict: 'unreadable', detail: 'the card names no state.t0, so there is nothing to compare' });
+      continue;
+    }
+
+    let now;
+    try {
+      now = sha256(readFileSync(found));
+    } catch (error) {
+      verdicts.push({ name, verdict: 'unreadable', detail: reasonFor(error) });
+      continue;
+    }
+
+    if (now !== t0) {
+      verdicts.push({ name, verdict: 'stale', detail: `t0 ${t0.slice(0, 16)} is not t1 ${now.slice(0, 16)}` });
+      continue;
+    }
+
+    const was = card?.state?.engine;
+    if (was !== VERSION) {
+      verdicts.push({ name, verdict: 'engine-moved', detail: `${was ?? 'unknown'} → ${VERSION}: the bytes are the same, the reading may not be` });
+      continue;
+    }
+
+    verdicts.push({ name, verdict: 'current', detail: card?.ledger ? `ledger ${card.ledger}` : 'no ledger entry' });
+  }
+
+  return verdicts;
+}
+
+function reportVerdicts(verdicts) {
+  for (const entry of verdicts) console.log(`${entry.verdict.padEnd(12)} ${entry.name}  ${entry.detail}`);
+  const bad = verdicts.filter((entry) => entry.verdict !== 'current');
+  console.log('');
+  console.log(`${verdicts.length - bad.length}/${verdicts.length} card(s) current`);
+  process.exit(bad.length ? 1 : 0);
 }
 
 function printBundle({ manifest, bundlePath, manifestPath, bundleSha }) {
